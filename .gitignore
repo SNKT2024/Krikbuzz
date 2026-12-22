@@ -4,6 +4,7 @@
 /node_modules
 /.pnp
 .pnp.*
+.pnpm-store
 .yarn/*
 !.yarn/patches
 !.yarn/plugins
@@ -12,6 +13,10 @@
 
 # testing
 /coverage
+/playwright-report
+/test-results
+/cypress/videos
+/cypress/screenshots
 
 # next.js
 /.next/
@@ -19,10 +24,13 @@
 
 # production
 /build
+/dist
 
 # misc
 .DS_Store
+Thumbs.db
 *.pem
+*.log
 
 # debug
 npm-debug.log*
@@ -30,12 +38,22 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env*
+# env files (keep .env.example tracked)
+.env
+.env.*
+!.env.example
 
-# vercel
+# vercel / hosting
 .vercel
+.netlify
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# IDE / editors
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
