@@ -15,7 +15,11 @@ export const AUTH_HEADERS = {
 
 export const PUBLIC_PATHS = [
   "/",
+  "/login",
+  "/signup",
+  "/matches",
   "/api/health",
+  "/api/matches",
   "/api/auth/signup",
   "/api/auth/login",
   "/api/auth/refresh",

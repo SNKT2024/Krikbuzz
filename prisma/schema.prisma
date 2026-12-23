@@ -1,0 +1,81 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  fan
+  admin
+
+  @@map("user_role")
+}
+
+enum MatchStatus {
+  scheduled
+  live
+  completed
+
+  @@map("match_status")
+}
+
+enum ExtraType {
+  wide
+  no_ball
+  bye
+  leg_bye
+
+  @@map("extra_type")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(255)
+  name         String   @db.VarChar(100)
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(fan)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("users")
+}
+
+model Match {
+  id          String      @id @default(uuid()) @db.Uuid
+  title       String      @db.VarChar(150)
+  teamA       String      @map("team_a") @db.VarChar(80)
+  teamB       String      @map("team_b") @db.VarChar(80)
+  battingTeam String      @map("batting_team") @db.VarChar(80)
+  venue       String      @db.VarChar(150)
+  format      String      @default("T20") @db.VarChar(20)
+  status      MatchStatus @default(scheduled)
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  balls Ball[]
+
+  @@index([status])
+  @@map("matches")
+}
+
+model Ball {
+  id         String     @id @default(uuid()) @db.Uuid
+  matchId    String     @map("match_id") @db.Uuid
+  seq        Int
+  innings    Int        @default(1)
+  runsOffBat Int        @default(0) @map("runs_off_bat")
+  extras     Int        @default(0)
+  extraType  ExtraType? @map("extra_type")
+  isWicket   Boolean    @default(false) @map("is_wicket")
+  commentary String?    @db.VarChar(500)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, seq])
+  @@index([matchId, seq])
+  @@map("balls")
+}

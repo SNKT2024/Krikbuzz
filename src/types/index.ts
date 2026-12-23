@@ -11,6 +11,15 @@ export type {
 } from "./auth";
 export { USER_ROLES } from "./auth";
 export type {
+  BallRecord,
+  ExtraType,
+  LiveMatchesResponse,
+  MatchBallsResponse,
+  MatchStatus,
+  MatchSummary,
+  Scoreboard,
+} from "./match";
+export type {
   WebSocketEventMap,
   WebSocketEventName,
   WebSocketMessage,
