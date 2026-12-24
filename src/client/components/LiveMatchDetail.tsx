@@ -1,17 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertCircleIcon,
-  RefreshIcon,
-} from "@/client/components/Icons";
-import { fetchLiveMatches, fetchMatchBallsSince } from "@/client/lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircleIcon } from "@/client/components/Icons";
+import { fetchLiveMatches } from "@/client/lib/api";
 import { computeScoreboard } from "@/shared/utils/scoreboard";
 import type { BallRecord, MatchSummary } from "@/types";
 
 interface LiveMatchDetailProps {
   matchId: string;
+}
+
+interface WsBallMessage {
+  type: "ball";
+  seq: number;
+  ball: BallRecord;
 }
 
 function getBallBadge(ball: BallRecord): { label: string; className: string } {
@@ -66,112 +69,98 @@ function getBallBadge(ball: BallRecord): { label: string; className: string } {
   };
 }
 
-function mergeBalls(
-  existing: BallRecord[],
-  incoming: BallRecord[],
-): BallRecord[] {
-  if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((b) => b.seq));
-  const next = [...existing];
-  for (const ball of incoming) {
-    if (!seen.has(ball.seq)) {
-      seen.add(ball.seq);
-      next.push(ball);
-    }
+function mergeBall(existing: BallRecord[], incoming: BallRecord): BallRecord[] {
+  if (existing.some((b) => b.seq === incoming.seq)) {
+    return existing;
   }
-  return next.sort((a, b) => a.seq - b.seq);
+  return [...existing, incoming].sort((a, b) => a.seq - b.seq);
 }
 
 export function LiveMatchDetail({ matchId }: LiveMatchDetailProps) {
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [polling, setPolling] = useState(false);
+  const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastSeqRef = useRef(0);
 
-  const pollNewBalls = useCallback(async () => {
-    setPolling(true);
-    try {
-      const data = await fetchMatchBallsSince(matchId, lastSeqRef.current);
-      if (data.balls.length > 0) {
-        setBalls((prev) => {
-          const merged = mergeBalls(prev, data.balls);
-          lastSeqRef.current = merged[merged.length - 1]?.seq ?? 0;
-          return merged;
-        });
-      }
-      setError(null);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to refresh deliveries.",
-      );
-    } finally {
-      setPolling(false);
-    }
-  }, [matchId]);
-
   useEffect(() => {
     let active = true;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
 
-    Promise.all([
-      fetchLiveMatches(),
-      fetchMatchBallsSince(matchId, 0),
-    ])
-      .then(([matchesRes, ballsRes]) => {
+    fetchLiveMatches()
+      .then((res) => {
         if (!active) return;
-        const found = matchesRes.matches.find((m) => m.id === matchId) ?? null;
+        const found = res.matches.find((m) => m.id === matchId) ?? null;
         setMatch(found);
-        const ordered = mergeBalls([], ballsRes.balls);
-        setBalls(ordered);
-        lastSeqRef.current = ordered[ordered.length - 1]?.seq ?? 0;
-        setError(null);
       })
-      .catch((err: unknown) => {
-        if (!active) return;
-        setError(
-          err instanceof Error ? err.message : "Failed to load match feed.",
-        );
-      })
-      .finally(() => {
-        if (!active) return;
-        setLoading(false);
+      .catch(() => {
+        // match header stays fallback title if unavailable
       });
 
-    const interval = setInterval(() => {
+    function connect() {
       if (!active) return;
-      void fetchMatchBallsSince(matchId, lastSeqRef.current)
-        .then((data) => {
-          if (!active || data.balls.length === 0) return;
-          setBalls((prev) => {
-            const merged = mergeBalls(prev, data.balls);
-            lastSeqRef.current = merged[merged.length - 1]?.seq ?? 0;
-            return merged;
-          });
-        })
-        .catch(() => {
-          // keep last known feed during transient errors
-        });
-    }, 5_000);
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${lastSeqRef.current}`;
+
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        if (!active) return;
+        retryAttempt = 0;
+        setConnected(true);
+        setError(null);
+        setLoading(false);
+      };
+
+      ws.onmessage = (event) => {
+        if (!active) return;
+        try {
+          const data = JSON.parse(String(event.data)) as WsBallMessage;
+          if (data.type === "ball" && data.ball) {
+            if (data.seq > lastSeqRef.current) {
+              lastSeqRef.current = data.seq;
+            }
+            setBalls((prev) => mergeBall(prev, data.ball));
+            setLoading(false);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onerror = () => {
+        if (!active) return;
+        setConnected(false);
+      };
+
+      ws.onclose = () => {
+        if (!active) return;
+        setConnected(false);
+        setLoading(false);
+        const delay = Math.min(3000, 300 * 2 ** retryAttempt);
+        retryAttempt += 1;
+        reconnectTimer = setTimeout(connect, delay);
+      };
+    }
+
+    connect();
 
     return () => {
       active = false;
-      clearInterval(interval);
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+      if (ws) {
+        ws.close();
+      }
     };
   }, [matchId]);
 
   const scoreboard = useMemo(() => computeScoreboard(balls), [balls]);
   const newestFirst = useMemo(() => [...balls].reverse(), [balls]);
-
-  if (loading) {
-    return (
-      <div className="card p-6 text-center" role="status" aria-live="polite">
-        <p className="text-sm font-medium text-[var(--flat-muted)]">
-          Loading scoreboard...
-        </p>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-4">
@@ -180,19 +169,24 @@ export function LiveMatchDetail({ matchId }: LiveMatchDetailProps) {
           href="/matches"
           className="button button-secondary text-xs py-2 px-3 whitespace-nowrap"
         >
-          &larr; Live Matches
+          &larr; Matches
         </Link>
 
-        <button
-          type="button"
-          onClick={() => void pollNewBalls()}
-          disabled={polling}
-          aria-label="Fetch new deliveries"
-          className="button text-xs py-2 px-3 whitespace-nowrap"
+        <span
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold uppercase tracking-wider ${
+            connected
+              ? "bg-[var(--flat-green-dark)] text-white"
+              : "bg-[var(--flat-border)] text-[var(--flat-text)]"
+          }`}
         >
-          <RefreshIcon width={14} height={14} />
-          <span>{polling ? "Syncing..." : "Refresh"}</span>
-        </button>
+          <span
+            className={`w-2 h-2 rounded-full ${
+              connected ? "bg-white" : "bg-[var(--flat-muted)]"
+            }`}
+            aria-hidden="true"
+          />
+          {connected ? "Live" : "Reconnecting"}
+        </span>
       </div>
 
       {error && (
@@ -202,14 +196,10 @@ export function LiveMatchDetail({ matchId }: LiveMatchDetailProps) {
         </div>
       )}
 
-      {/* Scoreboard Card */}
+      {/* Scoreboard */}
       <section className="card p-4 sm:p-5 space-y-4" aria-label="Scoreboard">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-[var(--flat-orange-dark)] text-white mb-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-white" aria-hidden="true" />
-              Live
-            </span>
             <h1 className="text-lg sm:text-xl font-bold leading-snug">
               {match ? match.title : "Live Match"}
             </h1>
@@ -256,21 +246,20 @@ export function LiveMatchDetail({ matchId }: LiveMatchDetailProps) {
         </div>
       </section>
 
-      {/* Ball-by-ball Feed */}
-      <section className="space-y-2.5" aria-label="Ball by ball commentary">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--flat-muted)]">
-            Ball-by-Ball
-          </h2>
-          <span className="text-xs font-mono text-[var(--flat-muted)]">
-            seq #{scoreboard.lastSeq}
-          </span>
-        </div>
+      {/* Commentary */}
+      <section className="space-y-2.5" aria-label="Commentary">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--flat-muted)]">
+          Commentary
+        </h2>
 
-        {newestFirst.length === 0 ? (
+        {loading ? (
+          <div className="card p-5 text-center" role="status" aria-live="polite">
+            <p className="text-sm text-[var(--flat-muted)]">Loading...</p>
+          </div>
+        ) : newestFirst.length === 0 ? (
           <div className="card p-5 text-center">
             <p className="text-sm text-[var(--flat-muted)]">
-              No deliveries bowled yet.
+              No deliveries yet.
             </p>
           </div>
         ) : (
@@ -293,15 +282,9 @@ export function LiveMatchDetail({ matchId }: LiveMatchDetailProps) {
                     </span>
                   </div>
 
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-[var(--flat-text)] leading-snug">
-                      {ball.commentary ?? "Delivery recorded."}
-                    </p>
-                    <p className="mt-1 text-[11px] font-mono text-[var(--flat-muted)]">
-                      #{ball.seq}
-                      {!ball.isLegal ? " · Extra ball" : ""}
-                    </p>
-                  </div>
+                  <p className="min-w-0 flex-1 text-sm text-[var(--flat-text)] leading-snug pt-0.5">
+                    {ball.commentary ?? ""}
+                  </p>
                 </li>
               );
             })}
